@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-usage-deck"
+version = "0.1.0"
+description = "A terminal usage deck for the Codex CLI"
+requires-python = ">=3.11"
+license = "MIT"
+
+[project.scripts]
+codex-usage-deck = "codex_usage_deck.launch:main"
+
+[tool.setuptools]
+packages = ["codex_usage_deck"]

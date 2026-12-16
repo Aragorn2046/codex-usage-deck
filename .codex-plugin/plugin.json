@@ -1,0 +1,16 @@
+{
+  "name": "codex-usage-deck",
+  "version": "0.1.0",
+  "description": "Context tokens, usage limits and reset countdowns in a compact status bar for Codex CLI.",
+  "author": {
+    "name": "Aragorn2046"
+  },
+  "homepage": "https://github.com/Aragorn2046/codex-usage-deck",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex Usage Deck",
+    "shortDescription": "Context tokens, usage limits and reset countdowns in a compact status bar for Codex CLI.",
+    "category": "Productivity"
+  }
+}
