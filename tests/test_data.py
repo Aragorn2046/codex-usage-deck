@@ -96,6 +96,27 @@ class ReaderTests(unittest.TestCase):
                    }))
         self.assertEqual(self.reader.snapshot(THREAD), {"state": "Ready", "five_hour_reset": 1899730000})
 
+    def test_cache_uses_latest_request_and_survives_rate_only_updates(self):
+        file = self.rollout()
+        self.write(file, record("session_meta", id=THREAD),
+                   event("token_count", info={
+                       "last_token_usage": {"input_tokens": 700, "cached_input_tokens": 400},
+                       "total_token_usage": {"input_tokens": 6700, "cached_input_tokens": 6000},
+                   }))
+        self.assertEqual(self.reader.snapshot(THREAD)["cache_latest"], (400, 300))
+        self.write(file, event("token_count", info=None))
+        self.assertEqual(self.reader.snapshot(THREAD)["cache_latest"], (400, 300))
+        self.write(file, event("token_count", info={
+            "last_token_usage": {"input_tokens": 120, "cached_input_tokens": 0},
+        }))
+        self.assertEqual(self.reader.snapshot(THREAD)["cache_latest"], (0, 120))
+        for invalid in (None, True, 121):
+            with self.subTest(invalid=invalid):
+                self.write(file, event("token_count", info={
+                    "last_token_usage": {"input_tokens": 120, "cached_input_tokens": invalid},
+                }))
+                self.assertNotIn("cache_latest", self.reader.snapshot(THREAD))
+
     def test_ambiguous_prefix_and_duplicate_full_id_fail_closed(self):
         first = self.rollout()
         self.write(first, record("session_meta", id=THREAD))
@@ -107,6 +128,17 @@ class ReaderTests(unittest.TestCase):
         duplicate = self.rollout(THREAD, day="15")
         self.write(duplicate, record("session_meta", id=THREAD))
         self.assertEqual(self.reader.snapshot(THREAD), {})
+
+    def test_existing_short_pin_does_not_switch_to_a_different_thread(self):
+        first = self.rollout()
+        self.write(first, record("session_meta", id=THREAD))
+        pin = THREAD[:29]
+        self.assertEqual(self.reader.snapshot(pin), {"state": "Ready"})
+        first.unlink()
+        other = self.rollout(OTHER)
+        self.write(other, record("session_meta", id=OTHER), event("task_started"))
+        self.assertEqual(self.reader.snapshot(pin), {})
+        self.assertEqual(self.reader.snapshot(OTHER)["state"], "Working")
 
     def test_wrong_session_and_file_replacement_invalidate_metrics(self):
         file = self.rollout()

@@ -21,7 +21,7 @@ from .view import STARTUP_TITLE, demo, run as run_view
 NAME = "codex-usage-deck"
 INNER = "CODEX_USAGE_DECK_INNER"
 SESSION = "deck"
-STATUS = 'tui.status_line=["five-hour-limit","run-state"]'
+STATUS = 'tui.status_line=["model-with-reasoning","run-state","hostname","permissions"]'
 TITLE = 'tui.terminal_title=["session-id"]'
 SUBCOMMANDS = frozenset("""
     exec e review login logout mcp mcp-server app-server app completion sandbox debug apply a
@@ -42,10 +42,12 @@ HELP = """Usage: codex-usage-deck [CODEX OPTIONS] [PROMPT]
 
 F9   Show or hide the usage deck.
 F10  Toggle the compact deck.
+     Click the F10 control to compact or expand.
 Esc  Return focus to Codex when the deck has focus.
 
 The interactive deck requires a terminal and modern tmux.
 Set CODEX_USAGE_DECK=0 to launch Codex directly.
+Set CODEX_DECK_MOTION=0 to turn off gauge animation.
 Run codex --help for native options and commands.
 """
 
@@ -159,7 +161,7 @@ def layout(tmux, action):
         hidden = "0" if hidden == "1" else "1"
         tmux.set("@cud_hidden", hidden)
     visible = hidden != "1" and width >= 40 and height >= 12
-    rows = "1" if compact == "1" or height < 16 else "4"
+    rows = "1" if compact == "1" or height < 17 else "5"
     if bottom and not visible:
         tmux.run("kill-pane", "-t", bottom)
         tmux.set("@cud_bottom", "")
@@ -168,11 +170,21 @@ def layout(tmux, action):
             "split-window", "-dPv", "-l", rows, "-t", main, "-F", "#{pane_id}",
             "--", *tmux.helper("view", tmux.binary, str(tmux.directory)),
         )
-        tmux.run("select-pane", "-d", "-t", bottom)
         tmux.run("select-pane", "-t", main)
         tmux.set("@cud_bottom", bottom)
     elif bottom:
         tmux.run("resize-pane", "-t", bottom, "-y", rows)
+        if action == "compact":
+            tmux.run("select-pane", "-t", main)
+
+
+def locked_layout(tmux, action):
+    try:
+        with (tmux.directory / "layout.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            layout(tmux, action)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # The private window can resize or exit while a helper runs.
 
 
 def configure(tmux, size, address):
@@ -368,12 +380,7 @@ def internal():
         return run_pane(*args)
     tmux = Tmux(*args[:2])
     if action == "view":
-        run_view(tmux)
+        run_view(tmux, lambda: locked_layout(tmux, "compact"))
     elif action == "layout":
-        try:
-            with (tmux.directory / "layout.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                layout(tmux, args[2])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass  # The private window can resize or exit while a helper runs.
+        locked_layout(tmux, args[2])
     return 0

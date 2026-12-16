@@ -1,68 +1,85 @@
 import io
 import os
+import re
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from codex_usage_deck import view
 
+CREST = re.compile(r"\x1b\[38;5;255m(━)\x1b\[0m")
+ROW = re.compile(r"\x1b\[(\d+);1H(.*)\x1b\[K")
+
+
+def plain(lines):
+    return [view.ANSI.sub("", line) for line in lines]
+
 
 class MotionTests(unittest.TestCase):
-    def test_idle_sweep_and_glints_stay_inside_the_static_fill(self):
-        values = {"state": "Ready", "context": 0, "weekly": 41, "five_hour": 100}
-        lines = view.render(values, 80, False, 100)
-        plain = [view.ANSI.sub("", line) for line in lines]
-        screen = view._DeckScreen()
-        screen.layout(lines, 80, 4, True)
-        frames = []
-        swept = set()
-        for phase in range(24):
-            frames.append(screen.animate(phase, False))
-            for (row, col), (glyph, _, _) in screen.accents.items():
-                self.assertEqual(plain[row - 1][col - 1], glyph)
-                self.assertNotEqual(row, 2)
-                if row == 3:
-                    swept.add(col)
-            self.assertEqual(screen.lines, tuple(lines))
-        self.assertGreater(len(set(frames)), 12)
-        self.assertGreater(len(swept), 8)
-        self.assertTrue(all("\x1b[2J" not in frame and "\x1b[2K" not in frame for frame in frames))
-        self.assertIn("41% used", plain[2])
-        self.assertIn("100% used", plain[3])
-        self.assertEqual(tuple(map(len, plain)), (80, 80, 80, 80))
+    def test_sweep_stays_inside_the_static_fill(self):
+        values = {"state": "Working", "context": 0, "weekly": 41, "five_hour": 100,
+                  "cache_latest": (16_000, 4_000)}
+        static = view.render(values, 80, False, 100)
+        visible = plain(static)
+        self.assertIn("0% used", visible[1])
+        self.assertIn("41% used", visible[2])
+        self.assertIn("100% used", visible[3])
+        self.assertIn("16,000 cached · 4,000 uncached · 80% hit", visible[4])
+        self.assertEqual(tuple(map(len, visible[:4])), (80, 80, 80, 80))
+        self.assertLessEqual(len(visible[4]), 80)
 
-    def test_activity_changes_the_sweep_and_a_quota_reset_removes_it(self):
-        screen = view._DeckScreen()
-        lines = view.render({"weekly": 80}, 80, False, 100)
-        screen.layout(lines, 80, 4, True)
-        screen.animate(5, False)
-        idle = {point for point in screen.accents if point[0] == 3}
-        screen.animate(5, True)
-        working = {point for point in screen.accents if point[0] == 3}
-        self.assertTrue(idle and working)
-        self.assertNotEqual(idle, working)
-        reset = view.render({"weekly": 0}, 80, False, 100)
-        self.assertIn("\x1b[3;1H\x1b[2K", screen.layout(reset, 80, 4, True))
-        screen.animate(6, False)
-        self.assertTrue(all(row != 3 for row, _ in screen.accents))
+        frames, swept = set(), set()
+        for phase in range(80):
+            frame = view.render(values, 80, False, 100, phase=phase)
+            frames.add(tuple(frame))
+            self.assertEqual(plain(frame), visible)
+            self.assertEqual((frame[0], frame[1], frame[4]), (static[0], static[1], static[4]))
+            for row in (2, 3):
+                highlights = list(CREST.finditer(frame[row]))
+                self.assertLessEqual(len(highlights), 1)
+                for match in highlights:
+                    column = len(view.ANSI.sub("", frame[row][:match.start()]))
+                    self.assertEqual(visible[row][column], "━")
+                    if row == 2:
+                        swept.add(column)
+        self.assertGreater(len(frames), 12)
+        self.assertEqual(swept, {column for column, glyph in enumerate(visible[2]) if glyph == "━"})
 
-    def test_waiting_and_compact_accents_preserve_labels(self):
-        for values, height in (({}, 4), ({}, 1), ({"context": 6}, 1)):
-            screen = view._DeckScreen()
-            lines = view.render(values, 50, height == 1, 100)
-            screen.layout(lines, 50, height, True)
-            first = screen.animate(0, False)
-            self.assertEqual(screen.animate(0, False), "")
-            self.assertNotEqual(first, screen.animate(1, False))
-            self.assertEqual(screen.lines, tuple(lines))
-            self.assertTrue(all(row == 1 for row, _ in screen.accents))
+    def test_inactive_phase_and_quota_reset_remove_the_sweep(self):
+        values = {"state": "Working", "weekly": 80}
+        first = view.render(values, 80, False, 100, phase=5)
+        second = view.render(values, 80, False, 100, phase=6)
+        self.assertNotEqual(first[2], second[2])
+        self.assertEqual(plain(first), plain(second))
+        for phase in (5, 6):
+            with self.subTest(phase=phase):
+                static = view.render(values, 80, False, 100)
+                self.assertIsNone(CREST.search(static[2]))
+                reset = view.render({**values, "weekly": 0}, 80, False, 100, phase=phase)
+                self.assertIsNone(CREST.search(reset[2]))
+                self.assertIn("0% used", plain(reset)[2])
+                self.assertNotIn("━", reset[2])
 
-    def test_runtime_keeps_polling_and_keyboard_separate_from_motion(self):
-        for enabled in (True, False):
-            with self.subTest(enabled=enabled):
+    def test_waiting_and_compact_labels_stay_static(self):
+        for values, height, label in (({}, 5, "Waiting for Codex"), ({}, 1, "Waiting for Codex"),
+                                      ({"state": "Working", "context": 6}, 1, "CTX 6%")):
+            with self.subTest(values=values, height=height):
+                static = view.render(values, 50, height == 1, 100)
+                self.assertEqual(len(static), height)
+                self.assertIn(label, plain(static)[0])
+                for phase in range(24):
+                    self.assertEqual(view.render(values, 50, height == 1, 100, phase=phase), static)
+                self.assertTrue(all(len(line) <= 50 for line in plain(static)))
+
+    def test_runtime_keeps_polling_and_input_separate_from_motion(self):
+        cases = (("Working", True, 8), ("Ready", True, 2),
+                 ("Working", False, 0), ("Ready", False, 0))
+        for state, enabled, fps in cases:
+            with self.subTest(state=state, enabled=enabled):
                 tick = 0.0
-                writes = []
-                keys = [(0.0625, b"\x1b[20~"), (1.0625, b"")]
+                writes, polls, clicks = [], [], []
+                keys = [(0.0625, b"\x1b[20~"), (0.25, b"\x1b[<0;80;1M"),
+                        (0.3125, b"\x1b[<0;80;1m"), (1.0625, b"")]
 
                 def wait(fds, _, __, delay):
                     nonlocal tick
@@ -72,30 +89,46 @@ class MotionTests(unittest.TestCase):
                     tick += delay
                     return [], [], []
 
+                def snapshot():
+                    polls.append(tick)
+                    return {"state": state, "weekly": 41}
+
                 stdout = Mock(spec=io.TextIOBase)
                 stdout.write.side_effect = lambda value: writes.append((tick, value))
                 reader, session = Mock(), Mock()
                 clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: 100)
                 terminal = SimpleNamespace(
                     environ={} if enabled else {"CODEX_DECK_MOTION": "0"}, path=os.path,
-                    get_terminal_size=lambda _: os.terminal_size((80, 4)),
+                    get_terminal_size=lambda _: os.terminal_size((80, 5)),
                     read=Mock(side_effect=lambda *_: keys.pop(0)[1]),
                 )
-                session.snapshot.return_value = {"state": "Ready", "weekly": 41}
+                session.snapshot.side_effect = snapshot
                 with patch.multiple(view, os=terminal, sys=SimpleNamespace(stdin=Mock(), stdout=stdout),
                                     time=clock, select=SimpleNamespace(select=wait),
                                     termios=Mock(), tty=Mock(), Reader=Mock(return_value=reader),
                                     Session=Mock(return_value=session)):
-                    view.run(Mock())
-                self.assertEqual(session.snapshot.call_count, 3)
-                self.assertEqual(terminal.read.call_count, 2)
+                    view.run(Mock(), lambda: clicks.append(tick))
+                self.assertEqual(polls, [0, 0.5, 1])
+                self.assertEqual(terminal.read.call_count, 4)
+                self.assertEqual(clicks, [0.3125])
                 reader.close.assert_called_once()
-                self.assertEqual(writes[1][0], 0)
-                self.assertTrue(all("\x1b[2J" not in value for _, value in writes))
-                updates = writes[1:-1]
-                if enabled:
-                    self.assertGreaterEqual(len(updates), 7)
-                    self.assertTrue(all(b[0] - a[0] >= 0.125 for a, b in zip(updates, updates[1:])))
-                    self.assertTrue(all("\x1b[2K" not in value for _, value in updates[1:]))
+                self.assertEqual(sum(value.count("\x1b[2J") for _, value in writes), 1)
+                updates = [(when, *match.groups()) for when, value in writes
+                           if (match := ROW.fullmatch(value))]
+                self.assertEqual([(t, row) for t, row, _ in updates[:5]],
+                                 [(0, str(row)) for row in range(1, 6)])
+                frames = updates[5:]
+                if fps:
+                    # Input can shift a redraw within its animation interval.
+                    self.assertEqual([int(when * fps) for when, _, _ in frames],
+                                     list(range(1, fps + 1)))
+                    self.assertEqual(len({line for _, _, line in frames}), fps)
+                    for phase, (_, row, line) in enumerate(frames, 1):
+                        self.assertEqual(row, "3")
+                        self.assertIsNotNone(CREST.search(line))
+                        self.assertEqual(plain([line]), plain([updates[2][2]]))
+                        self.assertEqual(line, view.render({"state": state, "weekly": 41},
+                                                           80, False, 100, phase=phase)[2])
                 else:
-                    self.assertEqual(len(updates), 1)
+                    self.assertEqual(frames, [])
+                    self.assertTrue(all(CREST.search(line) is None for _, _, line in updates))

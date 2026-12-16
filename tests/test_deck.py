@@ -2,7 +2,6 @@ import io
 import os
 import subprocess
 import sys
-import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -21,43 +20,18 @@ class ViewTests(unittest.TestCase):
         })
         self.assertEqual(view.parse_footer(FOOTER + "\nAdditional output"), {})
 
+    def test_slim_native_footer_keeps_model_and_state_available(self):
+        footer = "fixture-model high · Ready · example · Workspace\n? for shortcuts"
+        self.assertEqual(view.parse_footer(footer), {
+            "model": "fixture-model", "effort": "high", "state": "Ready",
+        })
+
     def test_startup_footer_without_reading_sessions(self):
         tmux = Mock()
         tmux.run.side_effect = ["%0", "24\t" + view.STARTUP_TITLE, FOOTER, view.STARTUP_TITLE]
         reader = Mock()
         self.assertEqual(view.Session(tmux, reader).snapshot()["weekly"], 41)
         reader.snapshot.assert_not_called()
-
-    def test_minimal_footer_waits_for_current_thread_usage(self):
-        help_row = "\n? for shortcuts"
-        short = "Ready · example-host · Full Access" + help_row
-        self.assertEqual(view.parse_footer(short), {"state": "Ready"})
-        self.assertEqual(view.parse_footer("5h 82% left ·\n" + short),
-                         {"state": "Ready", "five_hour": 18})
-        self.assertEqual(view.parse_footer("5h 82% left · Ready" + help_row),
-                         {"state": "Ready", "five_hour": 18})
-        self.assertEqual(view.parse_footer("Ready" + help_row), {"state": "Ready"})
-        self.assertEqual(view.parse_footer(short.replace("example-host", "not a hostname")), {})
-        self.assertEqual(view.parse_footer(short.splitlines()[0]), {})
-        tmux, reader = Mock(), Mock()
-        tmux.run.side_effect = ["%0", "24\t" + view.STARTUP_TITLE, short, view.STARTUP_TITLE,
-                                "%0", "24\t" + TITLE, short, TITLE]
-        session = view.Session(tmux, reader)
-        values = session.snapshot()
-        reader.snapshot.assert_not_called()
-        for compact in (True, False):
-            display = "\n".join(view.render(values, 40, compact, 0, color=False))
-            self.assertIn("Ready", display)
-            self.assertIn("Usage after first turn", display)
-            self.assertNotIn("%", display)
-
-        reader.snapshot.return_value = {"model": "demo-model", "effort": "high",
-                                        "used": 200, "capacity": 1000, "weekly": 25}
-        display = "\n".join(view.render(session.snapshot(), 80, False, 0, color=False))
-        reader.snapshot.assert_called_once_with(TITLE)
-        for label in ("demo-model high", "20% used", "25% used"):
-            self.assertIn(label, display)
-        self.assertNotIn("Usage after first turn", display)
 
     def test_title_change_during_capture_discards_footer_and_metrics(self):
         tmux = Mock()
@@ -81,12 +55,34 @@ class ViewTests(unittest.TestCase):
         for width in (40, 60, 120):
             with self.subTest(width=width):
                 lines = view.render(values, width, False, 100, color=False)
-                self.assertEqual(len(lines), 4)
+                self.assertEqual(len(lines), 5)
                 self.assertTrue(all(len(line) <= width for line in lines))
                 self.assertIn("766 tokens left", lines[1])
                 self.assertIn("reset in 3m", lines[2])
                 self.assertIn("reset in 1m", lines[3])
                 self.assertIn("5h 18%", view.render(values, width, True, 100, color=False)[0])
+
+    def test_cache_counts_and_motion_preserve_visible_text(self):
+        values = {"state": "Working", "weekly": 50, "cache_latest": (16_000, 4_000)}
+        static = view.render(values, 80, False, 100, color=True)
+        animated = view.render(values, 80, False, 100, color=True, phase=0)
+        self.assertNotEqual(static, animated)
+        self.assertEqual(list(map(lambda line: view.ANSI.sub("", line), static)),
+                         list(map(lambda line: view.ANSI.sub("", line), animated)))
+        self.assertIn("16,000 cached · 4,000 uncached · 80% hit", static[-1])
+        self.assertEqual(static[-1], view.render(values, 80, False, 900_000, color=True)[-1])
+        self.assertIn("Latest request unavailable", view.render({"state": "Ready"}, 40, False, 100)[-1])
+
+    def test_click_requires_press_and_release_on_the_current_control(self):
+        click = view.CompactClick()
+        size = os.terminal_size((40, 5))
+        self.assertFalse(click.feed(b"\x1b[<0;40;1m", size))
+        self.assertFalse(click.feed(b"\x1b[<0;40", size))
+        self.assertTrue(click.feed(b";1M\x1b[<0;40;1m", size))
+        self.assertFalse(click.feed(b"\x1b[<0;2;1M\x1b[<0;40;1m", size))
+        self.assertFalse(click.feed(b"\x1b[<0;40;1M", size))
+        self.assertFalse(click.feed(b"\x1b[<0;40;1m", os.terminal_size((40, 1))))
+        self.assertFalse(click.feed(b"\x1b[200~\x1b[<0;40;1M\x1b[<0;40;1m\x1b[201~", size))
 
 
 class LauncherTests(unittest.TestCase):
@@ -103,9 +99,28 @@ class LauncherTests(unittest.TestCase):
         proposed = launch.native_command(args, configs)
         self.assertEqual(proposed, ["codex", "-c", launch.TITLE, *args[1:]])
         self.assertEqual(launch.native_command(args, ["tui={}"]), args)
-        defaults = launch.native_command(["codex"], [])
-        self.assertEqual(tomllib.loads(defaults[2])["tui"]["status_line"],
-                         ["five-hour-limit", "run-state"])
+        self.assertEqual(launch.STATUS.count("model-with-reasoning"), 1)
+        for field in ("run-state", "hostname", "permissions"):
+            self.assertIn(field, launch.STATUS)
+        for field in ("context-remaining", "five-hour-limit", "weekly-limit"):
+            self.assertNotIn(field, launch.STATUS)
+
+    def test_compact_layout_resizes_and_returns_focus_to_codex(self):
+        for current, expected in (("0", "1"), ("1", "5")):
+            with self.subTest(current=current):
+                tmux = Mock()
+                tmux.run.side_effect = [f"%0|%1|{current}|0|80|24", "%0\n%1", "", ""]
+                launch.layout(tmux, "compact")
+                tmux.run.assert_any_call("resize-pane", "-t", "%1", "-y", expected)
+                tmux.run.assert_called_with("select-pane", "-t", "%0")
+
+    def test_hide_layout_only_closes_the_usage_pane(self):
+        tmux = Mock()
+        tmux.run.side_effect = ["%0|%1|0|0|80|24", "%0\n%1", ""]
+        launch.layout(tmux, "hide")
+        tmux.run.assert_called_with("kill-pane", "-t", "%1")
+        tmux.set.assert_any_call("@cud_hidden", "1")
+        tmux.set.assert_called_with("@cud_bottom", "")
 
     def test_noninteractive_launch_preserves_argv(self):
         argv = ["codex-usage-deck", "exec", "--json", "literal ; $value"]
@@ -116,6 +131,19 @@ class LauncherTests(unittest.TestCase):
             launch.main()
         execute.assert_called_once_with("/fixture/codex", ["/fixture/codex", *argv[1:]])
         deck.assert_not_called()
+
+    def test_interactive_resume_passes_session_and_prompt_as_literal_arguments(self):
+        args = ["resume", TITLE, "literal ; $value"]
+        with patch.dict(os.environ, {"TERM": "xterm", "CODEX_USAGE_DECK": "1", launch.INNER: "0"}), \
+                patch.object(sys, "argv", ["codex-usage-deck", *args]), \
+                patch.object(sys, "stdin", Mock()), patch.object(sys, "stdout", Mock()), \
+                patch.object(sys, "stderr", Mock()), patch.object(launch.os, "execv") as execute, \
+                patch.object(launch.shutil, "which", side_effect=["/fixture/codex", "/fixture/tmux"]), \
+                patch.object(launch, "try_launch", return_value=0) as deck:
+            self.assertEqual(launch.main(), 0)
+        deck.assert_called_once_with("/fixture/tmux", ["/fixture/codex", "-c", launch.STATUS, "-c",
+                                                      launch.TITLE, *args])
+        execute.assert_not_called()
 
     def test_inner_and_explicit_disable_skip_tmux(self):
         for environment in ({launch.INNER: "1"}, {"CODEX_USAGE_DECK": "0"}):
@@ -134,7 +162,7 @@ class LauncherTests(unittest.TestCase):
             self.assertIn("PATH", stderr.getvalue())
 
     def test_module_entry_points_work_without_codex(self):
-        for option, expected in (("--help", "F10"), ("--version", "0.1.0"), ("--demo", "56,000 tokens left")):
+        for option, expected in (("--help", "F10"), ("--version", "0.2.0"), ("--demo", "56,000 tokens left")):
             with self.subTest(option=option):
                 result = subprocess.run([sys.executable, "-B", "-m", "codex_usage_deck", option],
                                         env={"PATH": ""}, capture_output=True, text=True, check=True)

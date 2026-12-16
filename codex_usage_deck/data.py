@@ -181,6 +181,7 @@ class Reader:
         self.root = root.parts[1:]
         self.lookup = Lookup(self.root)
         self.relative = None
+        self.pin = self.thread = ""
         self._reset()
 
     def _reset(self):
@@ -195,13 +196,19 @@ class Reader:
         self.lookup.close()
         self.lookup.pin = ""
         self.relative = None
+        self.pin = self.thread = ""
         self._reset()
 
     def snapshot(self, pin):
         if not (re.fullmatch(UUID, pin) or PREFIX.fullmatch(pin)):
             self.close()
             return {}
+        if pin != self.pin:
+            self.close()
+            self.pin = pin
         candidate = self.lookup.find(pin)
+        if candidate and self.thread and candidate[1] != self.thread:
+            candidate = None
         relative = candidate[0] if candidate else None
         if relative != self.relative:
             self.relative = relative
@@ -211,6 +218,8 @@ class Reader:
                 self._tail(relative, candidate[1])
             except (OSError, ValueError):
                 self._reset()
+            if self.verified:
+                self.thread = candidate[1]
         return self.values.copy() if self.verified else {}
 
     def _tail(self, relative, thread):
@@ -321,8 +330,16 @@ class Reader:
 
     def _metrics(self, payload):
         info = mapping(payload.get("info"))
+        last = mapping(info.get("last_token_usage"))
+        if last:
+            input_tokens = integer(last.get("input_tokens"))
+            cached = integer(last.get("cached_input_tokens"))
+            if input_tokens and cached is not None and cached <= input_tokens:
+                self.values["cache_latest"] = (cached, input_tokens - cached)
+            else:
+                self.values.pop("cache_latest", None)
         for key, raw in (
-            ("used", mapping(info.get("last_token_usage")).get("total_tokens")),
+            ("used", last.get("total_tokens")),
             ("total", mapping(info.get("total_token_usage")).get("total_tokens")),
             ("capacity", info.get("model_context_window")),
         ):
