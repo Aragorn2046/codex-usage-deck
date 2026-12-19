@@ -72,6 +72,7 @@ class GlintTests(unittest.TestCase):
                 writes = [call.args[0] for call in stdout.write.call_args_list]
                 self.assertEqual(poll_times, [0, 0.5])
                 self.assertEqual(sum(line.startswith("\x1b[3;1H") for line in writes), frames)
+                self.assertEqual(sum("··" in line and "•" in line for line in writes), 8 if frames == 8 else 0)
                 self.assertEqual(writes.count("\x1b[2J"), 1)
                 toggle.assert_not_called()
 
@@ -80,5 +81,5 @@ class GlintTests(unittest.TestCase):
         with patch.object(view.sys, "stdout", output):
             view.demo(color=True)
         self.assertIn("56,000 tokens left", output.getvalue())
-        for key in ("highlight", "context_glint", "weekly_glint", "five_hour_glint"):
+        for key in ("highlight", "context_glint", "weekly_glint", "five_hour_glint", "activity_trail"):
             self.assertNotIn(f"\x1b[{view.COLORS[key]}m", output.getvalue())

@@ -1,7 +1,9 @@
 import io
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -62,13 +64,13 @@ class ViewTests(unittest.TestCase):
                 self.assertIn("reset in 1m", lines[3])
                 self.assertIn("5h 18%", view.render(values, width, True, 100, color=False)[0])
 
-    def test_cache_counts_and_motion_preserve_visible_text(self):
+    def test_cache_counts_and_motion_preserve_visible_metrics(self):
         values = {"state": "Working", "weekly": 50, "cache_latest": (16_000, 4_000)}
         static = view.render(values, 80, False, 100, color=True)
         animated = view.render(values, 80, False, 100, color=True, phase=0)
         self.assertNotEqual(static, animated)
-        self.assertEqual(list(map(lambda line: view.ANSI.sub("", line), static)),
-                         list(map(lambda line: view.ANSI.sub("", line), animated)))
+        self.assertEqual([view.ANSI.sub("", line) for line in static[1:]],
+                         [view.ANSI.sub("", line) for line in animated[1:]])
         self.assertIn("16,000 cached · 4,000 uncached · 80% hit", static[-1])
         self.assertEqual(static[-1], view.render(values, 80, False, 900_000, color=True)[-1])
         self.assertIn("Latest request unavailable", view.render({"state": "Ready"}, 40, False, 100)[-1])
@@ -162,9 +164,14 @@ class LauncherTests(unittest.TestCase):
             self.assertIn("PATH", stderr.getvalue())
 
     def test_module_entry_points_work_without_codex(self):
-        for option, expected in (("--help", "F10"), ("--version", "0.2.0"), ("--demo", "56,000 tokens left")):
+        for option, expected in (("--help", "F10"), ("--version", "0.3.0"), ("--demo", "56,000 tokens left")):
             with self.subTest(option=option):
                 result = subprocess.run([sys.executable, "-B", "-m", "codex_usage_deck", option],
                                         env={"PATH": ""}, capture_output=True, text=True, check=True)
                 self.assertIn(expected, result.stdout)
                 self.assertEqual(result.stderr, "")
+
+    def test_package_metadata_version(self):
+        metadata = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        with metadata.open("rb") as file:
+            self.assertEqual(tomllib.load(file)["project"]["version"], "0.3.0")

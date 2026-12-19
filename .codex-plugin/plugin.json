@@ -1,7 +1,7 @@
 {
   "name": "codex-usage-deck",
-  "version": "0.2.0",
-  "description": "Context tokens, usage limits and reset countdowns in a compact status bar for Codex CLI.",
+  "version": "0.3.0",
+  "description": "Explain context and usage figures you provide. The live usage meters install separately.",
   "author": {
     "name": "Aragorn2046"
   },
@@ -10,7 +10,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex Usage Deck",
-    "shortDescription": "Context tokens, usage limits and reset countdowns in a compact status bar for Codex CLI.",
+    "shortDescription": "Explain context and usage figures you provide. The live usage meters install separately.",
     "category": "Productivity"
   }
 }

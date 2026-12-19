@@ -15,7 +15,7 @@ RESET = "\x1b[0m"
 COLORS = {
     "state": "38;5;84", "context": "38;5;147", "weekly": "38;5;221",
     "five_hour": "38;5;81", "cache": "38;5;123", "muted": "38;5;245",
-    "highlight": "38;5;255", "control": "1;38;5;123",
+    "highlight": "38;5;255", "control": "1;38;5;123", "activity_trail": "38;5;240",
     "context_glint": "38;5;189", "weekly_glint": "38;5;229", "five_hour_glint": "38;5;159",
 }
 PANE = re.compile(r"%[0-9]+")
@@ -281,7 +281,22 @@ def render(values, width, compact, now, color=True, *, phase=None):
         parts.append((f"  Session {total:,} tokens", "muted"))
     hint = "F9 Hide"
     padding = header_room - sum(len(item) for item, _ in parts) - len(hint)
-    if padding >= 2:
+    if padding < 2:
+        padding += len(hint)
+        hint = ""
+    # _header already reserves a space before the control.
+    hint_gap = 1 if hint else 0
+    if color and phase is not None and state == "Working" and padding >= 4 + hint_gap:
+        trail = "·" * min(2, padding - 3 - hint_gap)
+        track = min(12, padding - len(trail) - 1 - hint_gap)
+        after = track - 1 - phase % track + hint_gap
+        parts.extend([
+            (" " * (padding - after - len(trail) - 1), "muted"),
+            (trail, "activity_trail"),
+            ("•", "highlight"),
+            (" " * after + hint, "muted"),
+        ])
+    elif hint:
         parts.append((" " * padding + hint, "muted"))
     result = [_header(parts, width, compact, color)]
     for name, value, key in windows:

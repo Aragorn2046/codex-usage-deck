@@ -5,18 +5,21 @@ Context tokens, usage limits and reset countdowns in a compact status bar for Co
 See how much room is left in the current conversation and when a reported allowance resets. A context window and a weekly limit measure different things.
 
 ```text
- Working  demo-model high  Plan 2/4  1m  Session 39,120 tokens
+ Working  demo-model high  Plan 2/4  1m  Session 39,120 tokens     [F10 Compact]
  CTX   ━━━━━━━━━━━━━──────────────────────────────  30% used  56,000 tokens left
  Week  ━━━━━━━━━━━━━━─────────────────────  41% used  reset in 1d 17h · 59% left
  5h    ━━━━━━━━━─────────────────────────────  23% used  reset in 38m · 77% left
+Cache tax  16,000 cached · 4,000 uncached · 80% hit
 ```
+
+Usage Deck adds a moving activity marker while Codex is working. It uses spare space in the status row and leaves usage figures in place.
 
 ## Install the terminal tool
 
 Use Python 3.11 or later, modern tmux and a signed-in Codex CLI on macOS or Linux. Install with [pipx](https://pipx.pypa.io/) from the tagged source.
 
 ```sh
-pipx install git+https://github.com/Aragorn2046/codex-usage-deck.git@v0.2.0
+pipx install git+https://github.com/Aragorn2046/codex-usage-deck.git@v0.3.0
 codex-usage-deck --demo
 codex-usage-deck
 ```

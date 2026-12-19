@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from codex_usage_deck import view
 
 CREST = re.compile(r"\x1b\[38;5;255m(━)\x1b\[0m")
+ACTIVITY = re.compile(r"\x1b\[38;5;240m·{1,2}\x1b\[0m\x1b\[38;5;255m•\x1b\[0m")
 ROW = re.compile(r"\x1b\[(\d+);1H(.*)\x1b\[K")
 
 
@@ -32,8 +33,8 @@ class MotionTests(unittest.TestCase):
         for phase in range(80):
             frame = view.render(values, 80, False, 100, phase=phase)
             frames.add(tuple(frame))
-            self.assertEqual(plain(frame), visible)
-            self.assertEqual((frame[0], frame[1], frame[4]), (static[0], static[1], static[4]))
+            self.assertEqual(plain(frame[1:]), visible[1:])
+            self.assertEqual((frame[1], frame[4]), (static[1], static[4]))
             for row in (2, 3):
                 highlights = list(CREST.finditer(frame[row]))
                 self.assertLessEqual(len(highlights), 1)
@@ -50,7 +51,7 @@ class MotionTests(unittest.TestCase):
         first = view.render(values, 80, False, 100, phase=5)
         second = view.render(values, 80, False, 100, phase=6)
         self.assertNotEqual(first[2], second[2])
-        self.assertEqual(plain(first), plain(second))
+        self.assertEqual(plain(first[1:]), plain(second[1:]))
         for phase in (5, 6):
             with self.subTest(phase=phase):
                 static = view.render(values, 80, False, 100)
@@ -59,6 +60,48 @@ class MotionTests(unittest.TestCase):
                 self.assertIsNone(CREST.search(reset[2]))
                 self.assertIn("0% used", plain(reset)[2])
                 self.assertNotIn("━", reset[2])
+
+    def test_activity_moves_inside_header_spacing_and_preserves_labels(self):
+        values = {"state": "Working", "model": "fixture-model", "effort": "high",
+                  "plan": (2, 4), "started": 70, "total": 4500}
+        width = 110
+        static = plain(view.render(values, width, False, 100))[0]
+        columns = set()
+        for phase in range(24):
+            header = view.render(values, width, False, 100, phase=phase)[0]
+            match = ACTIVITY.search(header)
+            self.assertIsNotNone(match)
+            column = len(plain([header[:match.start()]])[0])
+            visible = plain([header])[0]
+            self.assertEqual(visible[column - 1:column + 4], " ··• ")
+            self.assertEqual(visible[:column] + "   " + visible[column + 3:], static)
+            self.assertEqual(len(visible), width)
+            self.assertTrue(visible.endswith("F9 Hide [F10 Compact]"))
+            columns.add(column)
+        self.assertEqual(len(columns), 12)
+
+    def test_activity_uses_the_gap_before_the_control_when_the_hint_does_not_fit(self):
+        values = {"state": "Working", "model": "demo-model", "effort": "high",
+                  "plan": (2, 4), "started": 13, "total": 39120}
+        static = plain(view.render(values, 80, False, 100))[0]
+        first, second = [plain(view.render(values, 80, False, 100, phase=phase))[0]
+                         for phase in (0, 1)]
+        self.assertIn(" ·•  [F10 Compact]", first)
+        self.assertIn("  ·• [F10 Compact]", second)
+        self.assertEqual(first.replace("·•", "  "), static)
+        self.assertEqual(second.replace("·•", "  "), static)
+
+    def test_activity_requires_work_motion_color_and_room(self):
+        for state in ("", "Ready", "Needs you", "Done", "Interrupted", "Offline"):
+            with self.subTest(state=state):
+                values = {"state": state, "weekly": 41}
+                self.assertEqual(view.render(values, 80, False, 100, phase=1)[0],
+                                 view.render(values, 80, False, 100)[0])
+        working = {"state": "Working", "weekly": 41}
+        for width, color in ((80, False), (14, True), (33, True)):
+            with self.subTest(width=width, color=color):
+                self.assertEqual(view.render(working, width, False, 100, color, phase=1)[0],
+                                 view.render(working, width, False, 100, color)[0])
 
     def test_waiting_and_compact_labels_stay_static(self):
         for values, height, label in (({}, 5, "Waiting for Codex"), ({}, 1, "Waiting for Codex"),
@@ -117,14 +160,20 @@ class MotionTests(unittest.TestCase):
                            if (match := ROW.fullmatch(value))]
                 self.assertEqual([(t, row) for t, row, _ in updates[:5]],
                                  [(0, str(row)) for row in range(1, 6)])
-                frames = updates[5:]
+                header_frames = [(when, line) for when, row, line in updates[5:] if row == "1"]
+                frames = [(when, line) for when, row, line in updates[5:] if row == "3"]
+                self.assertEqual(len(header_frames) + len(frames), len(updates) - 5)
+                if state == "Working" and enabled:
+                    self.assertEqual([when for when, _ in header_frames], [when for when, _ in frames])
+                    self.assertTrue(all(ACTIVITY.search(line) for _, line in header_frames))
+                else:
+                    self.assertEqual(header_frames, [])
                 if fps:
                     # Input can shift a redraw within its animation interval.
-                    self.assertEqual([int(when * fps) for when, _, _ in frames],
+                    self.assertEqual([int(when * fps) for when, _ in frames],
                                      list(range(1, fps + 1)))
-                    self.assertEqual(len({line for _, _, line in frames}), fps)
-                    for phase, (_, row, line) in enumerate(frames, 1):
-                        self.assertEqual(row, "3")
+                    self.assertEqual(len({line for _, line in frames}), fps)
+                    for phase, (_, line) in enumerate(frames, 1):
                         self.assertIsNotNone(CREST.search(line))
                         self.assertEqual(plain([line]), plain([updates[2][2]]))
                         self.assertEqual(line, view.render({"state": state, "weekly": 41},
